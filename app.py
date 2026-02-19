@@ -13,6 +13,7 @@ from exporters import concat_txt, flatten_for_export
 from extractor import extract_text_from_docx
 from kpi import load_kpi
 from observability import configure_logging, log_event
+from security import is_likely_openai_api_key
 from workflow import run_extraction_workflow
 
 load_dotenv()
@@ -64,6 +65,10 @@ with st.sidebar:
         api_key = env_key
     else:
         api_key = st.text_input("OpenAI API Key", type="password", key="api_key_input")
+
+    if api_key and not is_likely_openai_api_key(api_key):
+        st.warning("API key format looks unusual. OpenAI keys typically start with 'sk-'.")
+        log_event(logger, "api_key_format_warning", source="env_or_ui")
 
     model = st.selectbox(
         "Model",

@@ -23,6 +23,7 @@ from config import (
     DEFAULT_LOCATION_ONLINE,
 )
 from observability import log_event
+from security import mask_secret_text
 from validators import detect_paraphrasing, validate_schema
 
 logger = logging.getLogger(__name__)
@@ -402,7 +403,7 @@ def _call_openai(
             "openai_structured_parse_failed",
             run_id=run_id,
             model=model,
-            error=str(exc),
+            error=mask_secret_text(str(exc)),
         )
 
     response = client.chat.completions.create(
@@ -449,8 +450,9 @@ def extract_with_openai(
     try:
         first_raw = _call_openai(source_text, api_key, model, temperature, strict_retry=False, run_id=run_id)
     except Exception as exc:
-        log_event(logger, "extraction_error", run_id=run_id, error=f"openai_request_failed:{exc}")
-        return ExtractionResult(False, dict(CANONICAL_SCHEMA), [], [f"OpenAI request failed: {exc}"])
+        safe_error = mask_secret_text(str(exc))
+        log_event(logger, "extraction_error", run_id=run_id, error=f"openai_request_failed:{safe_error}")
+        return ExtractionResult(False, dict(CANONICAL_SCHEMA), [], [f"OpenAI request failed: {safe_error}"])
 
     data = _enforce_rules(first_raw, source_text)
     paraphrase_flags = detect_paraphrasing(
@@ -479,8 +481,9 @@ def extract_with_openai(
             data = retry_data
             paraphrase_flags = retry_flags
         except Exception as exc:
-            warnings.append(f"Retry failed: {exc}")
-            log_event(logger, "retry_failed", run_id=run_id, error=str(exc))
+            safe_error = mask_secret_text(str(exc))
+            warnings.append(f"Retry failed: {safe_error}")
+            log_event(logger, "retry_failed", run_id=run_id, error=safe_error)
 
     if strict_mode and paraphrase_flags:
         warnings.append("Potential paraphrasing detected")
