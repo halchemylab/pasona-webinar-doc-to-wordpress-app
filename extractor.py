@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocxDocument
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
@@ -58,29 +61,86 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
     chunks: list[str] = []
     list_counter = 0
 
-    for p in doc.paragraphs:
-        text = (p.text or "").strip()
-        if not text:
+    for block in _iter_blocks_in_reading_order(doc):
+        if isinstance(block, Paragraph):
+            text = (block.text or "").strip()
+            if not text:
+                continue
+            text = re.sub(r"[ \t\u3000]+", " ", text)
+            marker = _list_marker(block, list_counter)
+            if marker is None:
+                list_counter = 0
+                chunks.append(text)
+            elif marker == "•":
+                chunks.append(f"• {text}")
+            else:
+                list_counter += 1
+                chunks.append(f"{list_counter}. {text}")
             continue
 
-        text = re.sub(r"[ \t\u3000]+", " ", text)
-        style_name = (p.style.name if p.style else "").lower()
-
-        if "list number" in style_name:
-            list_counter += 1
-            chunks.append(f"{list_counter}. {text}")
-            continue
-
-        if "list bullet" in style_name:
-            chunks.append(f"• {text}")
-            continue
-
+        # Table support: keep row order and preserve cell boundaries.
         list_counter = 0
-        chunks.append(text)
+        if isinstance(block, Table):
+            for row in block.rows:
+                cells: list[str] = []
+                for cell in row.cells:
+                    cell_text = " ".join(
+                        re.sub(r"[ \t\u3000]+", " ", (p.text or "").strip())
+                        for p in cell.paragraphs
+                        if (p.text or "").strip()
+                    ).strip()
+                    if cell_text:
+                        cells.append(cell_text)
+                if cells:
+                    chunks.append(" | ".join(cells))
+
+    for t in _extract_textbox_texts(doc):
+        norm = re.sub(r"[ \t\u3000]+", " ", t.strip())
+        if norm and norm not in chunks:
+            chunks.append(norm)
 
     raw = "\n\n".join(chunks)
     raw = re.sub(r"\n{3,}", "\n\n", raw)
     return raw.strip()
+
+
+def _iter_blocks_in_reading_order(doc: DocxDocument):
+    body = doc.element.body
+    for child in body.iterchildren():
+        if child.tag.endswith("}p"):
+            yield Paragraph(child, doc)
+        elif child.tag.endswith("}tbl"):
+            yield Table(child, doc)
+
+
+def _list_marker(p: Paragraph, list_counter: int) -> str | None:
+    style_name = (p.style.name if p.style else "").lower()
+    has_numpr = bool(
+        getattr(getattr(getattr(p._p, "pPr", None), "numPr", None), "numId", None)
+        or getattr(getattr(p._p, "pPr", None), "numPr", None)
+    )
+    if "list bullet" in style_name:
+        return "•"
+    if "list number" in style_name or has_numpr:
+        return str(list_counter + 1)
+    text = (p.text or "").strip()
+    if text.startswith("•"):
+        return "•"
+    return None
+
+
+def _extract_textbox_texts(doc: DocxDocument) -> list[str]:
+    texts: list[str] = []
+    for txbx in doc.element.xpath(".//*[local-name()='txbxContent']"):
+        parts = [
+            node.text
+            for node in txbx.xpath(".//*[local-name()='t']")
+            if getattr(node, "text", None)
+        ]
+        joined = "".join(parts).strip()
+        if joined:
+            texts.append(joined)
+    return texts
 
 
 def _safe_json_loads(content: str) -> dict[str, Any]:
