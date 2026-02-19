@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from docx import Document
 from openai import OpenAI
+from pydantic import BaseModel, Field
 
 from config import (
     CANONICAL_SCHEMA,
@@ -17,6 +19,30 @@ from config import (
     DEFAULT_LOCATION_ONLINE,
 )
 from validators import detect_paraphrasing, validate_schema
+
+logger = logging.getLogger(__name__)
+
+
+class SpeakerModel(BaseModel):
+    speaker_en_name: str = ""
+    speaker_jp_name: str = ""
+    speaker_title: str = ""
+    speaker_company: str = ""
+    speaker_bio: str = ""
+
+
+class ExtractionSchemaModel(BaseModel):
+    wp_title: str = ""
+    webinar_description: str = ""
+    three_points: str = ""
+    speakers: list[SpeakerModel] = Field(default_factory=lambda: [SpeakerModel()])
+    seminar_title: str = ""
+    date_time: str = ""
+    target_audience: str = ""
+    location: str = ""
+    fee: str = ""
+    language: str = ""
+    contact_html: str = ""
 
 
 @dataclass
@@ -273,11 +299,30 @@ def _call_openai(
     strict_retry: bool,
 ) -> dict[str, Any]:
     client = OpenAI(api_key=api_key)
+    messages = _build_messages(source_text, strict_retry=strict_retry)
+
+    # Prefer schema-constrained parsing when available in the SDK.
+    try:
+        parsed_response = client.beta.chat.completions.parse(
+            model=model,
+            temperature=temperature,
+            response_format=ExtractionSchemaModel,
+            messages=messages,
+        )
+        parsed = parsed_response.choices[0].message.parsed
+        if parsed is not None:
+            return parsed.model_dump()
+        # Refusal/incomplete fallback path.
+        content = parsed_response.choices[0].message.content or "{}"
+        return _safe_json_loads(content)
+    except Exception as exc:
+        logger.warning("Structured parse path failed, falling back to json_object: %s", exc)
+
     response = client.chat.completions.create(
         model=model,
         temperature=temperature,
         response_format={"type": "json_object"},
-        messages=_build_messages(source_text, strict_retry=strict_retry),
+        messages=messages,
     )
     content = response.choices[0].message.content or "{}"
     return _safe_json_loads(content)
