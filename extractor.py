@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import re
+from uuid import uuid4
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,7 @@ from config import (
     DEFAULT_LANGUAGE,
     DEFAULT_LOCATION_ONLINE,
 )
+from observability import log_event
 from validators import detect_paraphrasing, validate_schema
 
 logger = logging.getLogger(__name__)
@@ -357,9 +359,11 @@ def _call_openai(
     model: str,
     temperature: float,
     strict_retry: bool,
+    run_id: str,
 ) -> dict[str, Any]:
     client = OpenAI(api_key=api_key)
     messages = _build_messages(source_text, strict_retry=strict_retry)
+    log_event(logger, "openai_request_start", run_id=run_id, model=model, strict_retry=strict_retry)
 
     # Prefer schema-constrained parsing when available in the SDK.
     try:
@@ -369,20 +373,52 @@ def _call_openai(
             response_format=ExtractionSchemaModel,
             messages=messages,
         )
+        request_id = getattr(parsed_response, "id", "")
         parsed = parsed_response.choices[0].message.parsed
         if parsed is not None:
+            log_event(
+                logger,
+                "openai_request_success",
+                run_id=run_id,
+                model=model,
+                request_id=request_id,
+                mode="structured_parse",
+            )
             return parsed.model_dump()
         # Refusal/incomplete fallback path.
         content = parsed_response.choices[0].message.content or "{}"
+        log_event(
+            logger,
+            "openai_request_partial",
+            run_id=run_id,
+            model=model,
+            request_id=request_id,
+            mode="structured_parse_content_fallback",
+        )
         return _safe_json_loads(content)
     except Exception as exc:
-        logger.warning("Structured parse path failed, falling back to json_object: %s", exc)
+        log_event(
+            logger,
+            "openai_structured_parse_failed",
+            run_id=run_id,
+            model=model,
+            error=str(exc),
+        )
 
     response = client.chat.completions.create(
         model=model,
         temperature=temperature,
         response_format={"type": "json_object"},
         messages=messages,
+    )
+    request_id = getattr(response, "id", "")
+    log_event(
+        logger,
+        "openai_request_success",
+        run_id=run_id,
+        model=model,
+        request_id=request_id,
+        mode="json_object",
     )
     content = response.choices[0].message.content or "{}"
     return _safe_json_loads(content)
@@ -396,13 +432,24 @@ def extract_with_openai(
     strict_mode: bool = True,
 ) -> ExtractionResult:
     warnings: list[str] = []
+    run_id = str(uuid4())
+    log_event(
+        logger,
+        "extraction_start",
+        run_id=run_id,
+        model=model,
+        strict_mode=strict_mode,
+        temperature=temperature,
+    )
 
     if not source_text.strip():
+        log_event(logger, "extraction_error", run_id=run_id, error="source_text_empty")
         return ExtractionResult(False, dict(CANONICAL_SCHEMA), [], ["Source text is empty"])
 
     try:
-        first_raw = _call_openai(source_text, api_key, model, temperature, strict_retry=False)
+        first_raw = _call_openai(source_text, api_key, model, temperature, strict_retry=False, run_id=run_id)
     except Exception as exc:
+        log_event(logger, "extraction_error", run_id=run_id, error=f"openai_request_failed:{exc}")
         return ExtractionResult(False, dict(CANONICAL_SCHEMA), [], [f"OpenAI request failed: {exc}"])
 
     data = _enforce_rules(first_raw, source_text)
@@ -414,8 +461,15 @@ def extract_with_openai(
 
     if strict_mode and paraphrase_flags:
         warnings.append("Potential paraphrasing detected. Retrying with stricter prompt.")
+        log_event(
+            logger,
+            "paraphrase_detected",
+            run_id=run_id,
+            flag_count=len(paraphrase_flags),
+            retrying=True,
+        )
         try:
-            retry_raw = _call_openai(source_text, api_key, model, temperature, strict_retry=True)
+            retry_raw = _call_openai(source_text, api_key, model, temperature, strict_retry=True, run_id=run_id)
             retry_data = _enforce_rules(retry_raw, source_text)
             retry_flags = detect_paraphrasing(
                 retry_data,
@@ -426,6 +480,7 @@ def extract_with_openai(
             paraphrase_flags = retry_flags
         except Exception as exc:
             warnings.append(f"Retry failed: {exc}")
+            log_event(logger, "retry_failed", run_id=run_id, error=str(exc))
 
     if strict_mode and paraphrase_flags:
         warnings.append("Potential paraphrasing detected")
@@ -434,4 +489,12 @@ def extract_with_openai(
 
     errors = validate_schema(data)
     success = len(errors) == 0
+    log_event(
+        logger,
+        "extraction_complete",
+        run_id=run_id,
+        success=success,
+        warning_count=len(warnings),
+        error_count=len(errors),
+    )
     return ExtractionResult(success, data, warnings, errors)

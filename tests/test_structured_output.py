@@ -30,6 +30,7 @@ class StructuredOutputTests(unittest.TestCase):
             model="gpt-4o-mini",
             temperature=0.2,
             strict_retry=False,
+            run_id="run-1",
         )
 
         self.assertEqual(out["seminar_title"], "タイトル")
@@ -53,6 +54,7 @@ class StructuredOutputTests(unittest.TestCase):
             model="gpt-4o-mini",
             temperature=0.2,
             strict_retry=False,
+            run_id="run-2",
         )
 
         self.assertEqual(out["seminar_title"], "フォールバック")

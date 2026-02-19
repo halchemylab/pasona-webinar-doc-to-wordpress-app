@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 import streamlit as st
@@ -11,9 +12,12 @@ from config import DEFAULT_MODEL, EXPORT_FIELD_ORDER, MODEL_OPTIONS
 from exporters import concat_txt, flatten_for_export
 from extractor import extract_text_from_docx
 from kpi import load_kpi
+from observability import configure_logging, log_event
 from workflow import run_extraction_workflow
 
 load_dotenv()
+configure_logging()
+logger = logging.getLogger(__name__)
 
 
 st.set_page_config(page_title="WordPress Webinar Field Extractor", layout="wide")
@@ -88,10 +92,13 @@ with st.expander("Preview extracted raw text", expanded=False):
 run_clicked = st.button("Run extraction", type="primary")
 
 if run_clicked:
+    log_event(logger, "ui_run_clicked", mode=mode, has_api_key=bool(api_key), input_length=len(raw_text or ""))
     if not raw_text.strip():
         st.error("Please upload a .docx or paste source text before running extraction.")
+        log_event(logger, "ui_validation_error", reason="empty_input")
     elif not api_key:
         st.error("OpenAI API key is required. Set OPENAI_API_KEY in .env or paste it in sidebar.")
+        log_event(logger, "ui_validation_error", reason="missing_api_key")
     else:
         with st.spinner("Extracting fields..."):
             result, kpi, _ = run_extraction_workflow(
@@ -104,10 +111,12 @@ if run_clicked:
 
         if result.success:
             st.success("Extraction completed successfully.")
+            log_event(logger, "ui_run_complete", success=True, times_run=kpi["times_run"])
         else:
             st.error("Extraction completed with schema errors.")
             for err in result.errors:
                 st.error(err)
+            log_event(logger, "ui_run_complete", success=False, error_count=len(result.errors))
 
         for w in result.warnings:
             st.warning(w)
