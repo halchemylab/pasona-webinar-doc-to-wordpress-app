@@ -8,41 +8,15 @@ import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
-from config import DEFAULT_MODEL, EXPORT_FIELD_ORDER, KPI_PATH, MODEL_OPTIONS
-from extractor import extract_text_from_docx, extract_with_openai
+from config import DEFAULT_MODEL, EXPORT_FIELD_ORDER, MODEL_OPTIONS
+from extractor import extract_text_from_docx
+from kpi import load_kpi
+from workflow import run_extraction_workflow
 
 load_dotenv()
 
 
 st.set_page_config(page_title="WordPress Webinar Field Extractor", layout="wide")
-
-
-def ensure_kpi_file() -> None:
-    KPI_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if not KPI_PATH.exists():
-        KPI_PATH.write_text(json.dumps({"times_run": 0}, ensure_ascii=False), encoding="utf-8")
-
-
-def load_kpi() -> dict[str, int]:
-    ensure_kpi_file()
-    try:
-        data = json.loads(KPI_PATH.read_text(encoding="utf-8"))
-        times = int(data.get("times_run", 0))
-        return {"times_run": max(times, 0)}
-    except Exception:
-        return {"times_run": 0}
-
-
-def save_kpi(times_run: int) -> None:
-    ensure_kpi_file()
-    KPI_PATH.write_text(json.dumps({"times_run": int(times_run)}, ensure_ascii=False), encoding="utf-8")
-
-
-def increment_kpi() -> dict[str, int]:
-    kpi = load_kpi()
-    kpi["times_run"] += 1
-    save_kpi(kpi["times_run"])
-    return kpi
 
 
 def flatten_for_export(data: dict[str, Any]) -> dict[str, str]:
@@ -182,7 +156,7 @@ if run_clicked:
         st.error("OpenAI API key is required. Set OPENAI_API_KEY in .env or paste it in sidebar.")
     else:
         with st.spinner("Extracting fields..."):
-            result = extract_with_openai(
+            result, kpi, _ = run_extraction_workflow(
                 source_text=raw_text,
                 api_key=api_key,
                 model=model,
@@ -191,7 +165,6 @@ if run_clicked:
             )
 
         if result.success:
-            kpi = increment_kpi()
             st.success("Extraction completed successfully.")
         else:
             st.error("Extraction completed with schema errors.")
